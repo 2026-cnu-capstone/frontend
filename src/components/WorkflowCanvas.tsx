@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -63,11 +63,52 @@ interface Props {
   caseId?: string;
 }
 
+const COL_GAP = 380;
+const ROW_GAP = 150;
+const ORIGIN = { x: 40, y: 80 };
+
+/**
+ * 기본 노드 배치.
+ * 순차 실행: 계획 순서대로 가로 체인.
+ * 병렬 실행: 처음 계획된 단계는 한 열에 세로로 쌓고(동시 실행),
+ * 실행 중 추가된 후속 단계는 그 오른쪽에 순차 체인으로 잇는다.
+ */
+function defaultPosition(plan: PlanStep[], i: number, parallel: boolean): { x: number; y: number } {
+  if (!parallel) return { x: ORIGIN.x + i * COL_GAP, y: ORIGIN.y };
+  const baseCount = plan.filter(p => !p.isFollowup).length;
+  if (!plan[i]?.isFollowup) return { x: ORIGIN.x, y: ORIGIN.y + i * ROW_GAP };
+  const order = plan.slice(0, i).filter(p => p.isFollowup).length;
+  return {
+    x: ORIGIN.x + (order + 1) * COL_GAP,
+    y: ORIGIN.y + (Math.max(baseCount, 1) - 1) * ROW_GAP / 2,
+  };
+}
+
+/** 병렬: 각 계획 단계 → 첫 후속 단계(합류) → 후속 체인. 순차: i → i+1 */
+function buildEdgePairs(plan: PlanStep[], parallel: boolean): Array<[number, number]> {
+  if (!parallel) return plan.slice(0, -1).map((_s, i) => [i, i + 1]);
+  const base = plan.map((p, i) => (p.isFollowup ? -1 : i)).filter(i => i >= 0);
+  const followups = plan.map((p, i) => (p.isFollowup ? i : -1)).filter(i => i >= 0);
+  if (!followups.length) return [];
+  return [
+    ...base.map(b => [b, followups[0]] as [number, number]),
+    ...followups.slice(0, -1).map((f, k) => [f, followups[k + 1]] as [number, number]),
+  ];
+}
+
 export default function WorkflowCanvas({
   editablePlan, workflowState, activeStep, selectedNode, onSelectNode, dfxmlFragments, stepRuns, caseTitle, caseId,
 }: Props) {
   const { theme } = useTheme();
   const CANVAS_COLORS = theme === 'dark' ? DARK_CANVAS_COLORS : LIGHT_CANVAS_COLORS;
+
+  // 백엔드 실행 방식(병렬/순차)에 맞춰 레이아웃 결정
+  const [parallel, setParallel] = useState(false);
+  useEffect(() => {
+    api.getExecutionOptions()
+      .then(opt => setParallel(opt.parallel))
+      .catch(e => console.error('getExecutionOptions failed:', e));
+  }, []);
 
   const miniMapNodeColor = useCallback(
     (node: Node): string => {
@@ -100,11 +141,13 @@ export default function WorkflowCanvas({
       if (runStatus === 'running') return 'running';
 
       if (workflowState === 'done') return 'done';
+      // 병렬 실행은 activeStep 순서로 완료 여부를 추정할 수 없으므로 실행 결과만 신뢰
+      if (parallel) return 'approved';
       if (workflowState === 'running' && i < activeStep) return 'done';
       if (workflowState === 'running' && i === activeStep) return 'running';
       return 'approved';
     },
-    [workflowState, activeStep, stepRuns]
+    [workflowState, activeStep, stepRuns, parallel]
   );
 
   const buildNodeData = useCallback(
@@ -182,7 +225,7 @@ export default function WorkflowCanvas({
         return editablePlan.map((item, i) => ({
           id: `node-${i}`,
           type: 'workflowNode' as const,
-          position: savedPosRef.current[`node-${i}`] ?? { x: 40 + i * 380, y: 80 },
+          position: savedPosRef.current[`node-${i}`] ?? defaultPosition(editablePlan, i, parallel),
           data: buildNodeData(item, i),
         }));
       }
@@ -192,7 +235,14 @@ export default function WorkflowCanvas({
         data: buildNodeData(editablePlan[i], i),
       }));
     });
-  }, [editablePlan, buildNodeData, setNodes]);
+  }, [editablePlan, buildNodeData, setNodes, parallel]);
+
+  // 실행 방식이 바뀌면(설정 로드 완료 등) 저장 위치가 없는 노드만 기본 배치로 재정렬
+  useEffect(() => {
+    setNodes(prev => prev.map((node, i) => (
+      savedPosRef.current[node.id] ? node : { ...node, position: defaultPosition(editablePlan, i, parallel) }
+    )));
+  }, [parallel, setNodes]);
 
   // 상태/선택 변경 시 data만 갱신 (위치 유지)
   useEffect(() => {
@@ -207,12 +257,15 @@ export default function WorkflowCanvas({
   // 엣지 갱신 — 기본 smoothstep, 진행 중이면 강조
   useEffect(() => {
     setEdges(
-      editablePlan.slice(0, -1).map((_step, i) => {
-        const isActive = workflowState === 'running' && i <= activeStep;
+      buildEdgePairs(editablePlan, parallel).map(([from, to]) => {
+        const sourceRun = stepRuns?.[from]?.status?.toLowerCase();
+        const isActive = workflowState === 'running' && (
+          parallel ? sourceRun === 'success' || sourceRun === 'running' : from <= activeStep
+        );
         return {
-          id: `edge-${i}`,
-          source: `node-${i}`,
-          target: `node-${i + 1}`,
+          id: `edge-${from}-${to}`,
+          source: `node-${from}`,
+          target: `node-${to}`,
           type: 'smoothstep' as const,
           animated: isActive,
           style: { stroke: isActive ? CANVAS_COLORS.edgeActive : CANVAS_COLORS.edgeIdle, strokeWidth: 1.5 },
@@ -225,7 +278,7 @@ export default function WorkflowCanvas({
         };
       })
     );
-  }, [editablePlan, workflowState, activeStep, setEdges, CANVAS_COLORS]);
+  }, [editablePlan, workflowState, activeStep, setEdges, CANVAS_COLORS, parallel, stepRuns]);
 
   const handleNodeClick: NodeMouseHandler<WorkflowNodeType> = useCallback(
     (_, node) => {

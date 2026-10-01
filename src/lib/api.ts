@@ -291,6 +291,10 @@ export const api = {
     request<McpServerDTO[]>('/api/mcp-servers/reconnect', { method: 'POST' }),
   getMcpTools: () => request<McpToolDTO[]>('/api/mcp-servers/tools'),
 
+  // ── 실행 방식 ──
+  getExecutionOptions: () =>
+    request<{ max_parallel: number; parallel: boolean }>('/api/settings/execution'),
+
   // ── 증거 이미지 ──
   inspectEvidence: (path: string) =>
     request<EvidenceInfoDTO>(`/api/evidence/inspect?path=${encodeURIComponent(path)}`),

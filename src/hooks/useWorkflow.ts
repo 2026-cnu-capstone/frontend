@@ -282,6 +282,16 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
     (event: WsEvent) => {
       switch (event.type) {
         case 'step_started':
+          // 실행 중 추가된 후속 단계는 계획에 없으므로 이벤트로 받아 캔버스에 덧붙임
+          setEditablePlan(prev => (event.step_index < prev.length ? prev : [
+            ...prev,
+            {
+              step: event.step_index + 1,
+              name: event.step_name,
+              mcp: event.agent_name,
+              isFollowup: true,
+            },
+          ]));
           setActiveStep(event.step_index);
           setNodeStepRuns(prev => ({
             ...prev,
