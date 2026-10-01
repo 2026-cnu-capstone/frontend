@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
 import { api, type CasePlanStepDTO } from '@/lib/api';
-import { recommendMcpForStrategyStep } from '@/lib/utils';
 import { statusToWorkflowState } from '@/lib/workflow-state';
 import type { WsEvent } from '@/hooks/useAnalysisWebSocket';
 import type { TaskResult, ReportData } from '@/hooks/useReportRun';
@@ -71,7 +70,7 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
       steps.map((step, idx) => ({
         step: idx + 1,
         name: step.text,
-        mcp: prevPlan[idx]?.mcp || recommendMcpForStrategyStep(step.text),
+        mcp: prevPlan[idx]?.mcp || '',
       })),
     []
   );

@@ -139,6 +139,19 @@ export interface CaseStepResultDTO {
 }
 
 // ── 워크플로우 캔버스 노드/엣지 영속화 ──
+export interface EvidenceInfoDTO {
+  path: string;
+  format: 'e01' | 'raw';
+  segments: Array<{ name: string; size: number }>;
+  container_size: number;
+  bytes_per_sector: number;
+  sector_count: number;
+  logical_size: number;
+  chunk_count?: number;
+  sectors_per_chunk?: number;
+  compression?: string;
+}
+
 export interface WorkflowNodeDTO {
   node_id: string;
   x: number;
@@ -253,6 +266,10 @@ export const api = {
   reconnectMcpServers: () =>
     request<McpServerDTO[]>('/api/mcp-servers/reconnect', { method: 'POST' }),
   getMcpTools: () => request<McpToolDTO[]>('/api/mcp-servers/tools'),
+
+  // ── 증거 이미지 ──
+  inspectEvidence: (path: string) =>
+    request<EvidenceInfoDTO>(`/api/evidence/inspect?path=${encodeURIComponent(path)}`),
 
   // ── 워크플로우 캔버스 ──
   getWorkflow: (caseId: string) =>
