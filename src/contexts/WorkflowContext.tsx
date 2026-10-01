@@ -5,6 +5,7 @@ import type {
   WorkflowState, ReportState, PlanStep, StrategyStep, RejectionRecord,
 } from '@/types';
 import type { TaskResult } from '@/hooks/useReportRun';
+import type { McpInstallProposalDTO } from '@/lib/api';
 
 export interface DiskImageCheck {
   ok: boolean;
@@ -33,6 +34,8 @@ export interface WorkflowContextValue {
   setShowReasoning: Dispatch<SetStateAction<boolean>>;
   strategyBackupRef: MutableRefObject<StrategyStep[]>;
   strategyEditReasonRef: MutableRefObject<string>;
+  pendingMcpInstalls: McpInstallProposalDTO[];
+  mcpInstalling: boolean;
 
   // plan
   editablePlan: PlanStep[];
@@ -50,6 +53,7 @@ export interface WorkflowContextValue {
   // transitions
   onIntakeSubmit: () => void;
   onApproveStrategy: () => void;
+  onResolveMcpInstall: (approved: boolean) => void;
   onStrategyEditRequest: () => void;
   onStrategyEditCancel: () => void;
   onStrategyEditSubmit: () => void;

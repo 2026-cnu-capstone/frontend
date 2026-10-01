@@ -43,6 +43,24 @@ export interface StrategyResponse {
 // /api/analysis/start, /strategy/approve 등 워크플로우 응답.
 // 백엔드는 plan_steps row 일부 + 표시용 step_index/name 을 합쳐 내려준다.
 // steps 는 GET /api/cases/:caseId/plan 응답과 동일한 CasePlanStepDTO 형식.
+// 전략 승인 후 도구 탐지가 제안한 MCP 서버 (pending_mcp_installs 항목)
+export interface McpInstallProposalDTO {
+  server_id: string;
+  display_name: string;
+  description: string;
+  source: string;
+  matched_tools: string[];
+  install_state: string;
+  install_hint: string;
+  reason: string;
+  message: string;
+}
+
+export interface McpInstallPendingResponse {
+  mcp_install_pending: true;
+  pending_mcp_installs: McpInstallProposalDTO[];
+}
+
 export interface PlanResponse {
   plan_text: string;
   steps: CasePlanStepDTO[];
@@ -192,7 +210,13 @@ export const api = {
     }),
 
   approveStrategy: (caseId: string, data: StrategyApprovalRequest) =>
-    request<PlanResponse & { strategy?: string }>(`/api/analysis/${caseId}/strategy/approve`, {
+    request<(PlanResponse & { strategy?: string }) | McpInstallPendingResponse>(`/api/analysis/${caseId}/strategy/approve`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  approveMcpInstall: (caseId: string, data: { approved: boolean; server_ids?: string[] }) =>
+    request<PlanResponse>(`/api/analysis/${caseId}/mcp-install/approve`, {
       method: 'POST',
       body: JSON.stringify(data),
     }),

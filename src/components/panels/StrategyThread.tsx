@@ -26,6 +26,7 @@ export default function StrategyThread() {
     strategyBackupRef, strategyEditReasonRef,
     onApproveStrategy, onStrategyEditRequest, onStrategyEditCancel, onStrategyEditSubmit,
     onSyncPlanWithStrategy, onStrategyDirectEdit,
+    pendingMcpInstalls, mcpInstalling, onResolveMcpInstall,
   } = useWorkflowContext();
 
   const evidenceName = getBasename(diskImagePath) || attachedFile?.name || '증거물';
@@ -235,7 +236,51 @@ export default function StrategyThread() {
         </div>
       )}
 
-      {workflowState === 'mcp_plan_thinking' && (
+      {workflowState === 'mcp_plan_thinking' && pendingMcpInstalls.length > 0 && (
+        <div className="mb-3">
+          <MessageLabel kind="agent" />
+          <div className="bg-f-surface border border-f-border rounded-[8px] p-3 shadow-flat">
+            <div className="text-[11.5px] text-f-t1 font-medium mb-1">추가 MCP 서버 설치 제안</div>
+            <div className="text-[11px] text-f-t3 mb-2.5">
+              전략에 필요한 도구가 탐지되었습니다. 설치하면 계획 수립에 반영됩니다.
+            </div>
+            <ul className="flex flex-col gap-2 mb-3">
+              {pendingMcpInstalls.map(p => (
+                <li key={p.server_id} className="border border-f-border rounded-[6px] px-2.5 py-2">
+                  <div className="text-[11px] text-f-t1 font-medium">{p.display_name}</div>
+                  {p.description && <div className="text-[10.5px] text-f-t3 mt-0.5">{p.description}</div>}
+                  {p.matched_tools.length > 0 && (
+                    <div className="text-[10.5px] text-f-t4 mt-1">탐지 도구: {p.matched_tools.join(', ')}</div>
+                  )}
+                  {p.reason && <div className="text-[10.5px] text-f-t4 mt-0.5">{p.reason}</div>}
+                </li>
+              ))}
+            </ul>
+            {mcpInstalling ? (
+              <PulseLoader label="설치 및 계획 수립 중" />
+            ) : (
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onResolveMcpInstall(true)}
+                  className="flex-1 h-[30px] bg-f-invert-bg border-0 rounded-[6px] text-f-invert-fg text-[11px] font-medium cursor-pointer flex items-center justify-center gap-1 hover:bg-f-invert-bg-hover transition-colors shadow-flat"
+                >
+                  <Check size={12} /> 설치 후 진행
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onResolveMcpInstall(false)}
+                  className="flex-1 h-[30px] bg-f-surface border border-f-border rounded-[6px] text-f-t3 text-[11px] cursor-pointer flex items-center justify-center gap-1 hover:bg-f-surface2 hover:border-f-border2 transition-colors"
+                >
+                  <X size={12} /> 건너뛰기
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {workflowState === 'mcp_plan_thinking' && pendingMcpInstalls.length === 0 && (
         <div className="mb-3">
           <MessageLabel kind="agent" />
           <PulseLoader label="MCP 계획 구성 중" />
