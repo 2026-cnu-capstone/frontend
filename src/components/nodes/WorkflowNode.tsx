@@ -428,8 +428,11 @@ export default function WorkflowNode({ data, dragging }: NodeProps<WorkflowNodeT
         'transition-[box-shadow,border-color,transform] duration-150',
       ].join(' ')}
     >
-      <Handle type="target" position={Position.Left} />
-      <Handle type="source" position={Position.Right} />
+      {/* 기본(순차) 연결은 왼쪽 입력 → 오른쪽 출력. 마인드맵 왼쪽 가지는 반대 방향 핸들 사용 */}
+      <Handle id="in-left" type="target" position={Position.Left} />
+      <Handle id="out-right" type="source" position={Position.Right} />
+      <Handle id="in-right" type="target" position={Position.Right} />
+      <Handle id="out-left" type="source" position={Position.Left} />
 
       {/* 좌측 상태 accent strip */}
       <div

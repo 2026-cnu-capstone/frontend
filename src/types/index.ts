@@ -37,6 +37,7 @@ export interface PlanStep {
   hints?: string;
   artifactsHint?: unknown[] | null;
   isFollowup?: boolean;
+  parentIndex?: number | null; // 후속 단계를 파생시킨 단계 인덱스 (병렬 마인드맵 배치용)
 }
 
 export interface StepRun {

@@ -290,6 +290,7 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
               name: event.step_name,
               mcp: event.agent_name,
               isFollowup: true,
+              parentIndex: event.parent_index ?? null,
             },
           ]));
           setActiveStep(event.step_index);

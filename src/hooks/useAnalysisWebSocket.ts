@@ -13,6 +13,7 @@ export interface WsStepEvent {
   total: number;
   step_name: string;
   agent_name: string;
+  parent_index?: number | null;
   status?: string;
   output?: string;
   elapsed?: string;
