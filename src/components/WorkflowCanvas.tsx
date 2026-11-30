@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -12,17 +12,20 @@ import {
   type Node,
   type NodeTypes,
   type NodeMouseHandler,
+  type NodeChange,
+  type ReactFlowInstance,
   BackgroundVariant,
   MarkerType,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import WorkflowNode, { type WorkflowNodeType } from './nodes/WorkflowNode';
+import RootNode, { type RootNodeType } from './nodes/RootNode';
 import { api } from '@/lib/api';
 import type { PlanStep, StepRun, WorkflowNodeData } from '@/types';
 import { GitBranch } from 'lucide-react';
 import { useTheme } from '@/hooks/useTheme';
 
-const nodeTypes: NodeTypes = { workflowNode: WorkflowNode };
+const nodeTypes: NodeTypes = { workflowNode: WorkflowNode, rootNode: RootNode };
 
 // React Flow는 색상 props로 raw 문자열을 요구하므로, 테마에 따라 토큰 값을 동기화한다.
 const LIGHT_CANVAS_COLORS = {
@@ -63,11 +66,102 @@ interface Props {
   caseId?: string;
 }
 
+const COL_GAP = 380;
+const ORIGIN = { x: 40, y: 80 };
+
+/* 마인드맵(병렬) 레이아웃 치수 — 노드 폭 256, 루트 폭 220 기준 */
+const ROOT_ID = 'root';
+const ROOT_W = 220;
+const NODE_W = 256;
+const BRANCH_GAP = 140;
+const ROW_GAP = 120;
+
+type Side = 'left' | 'right';
+
+interface MindMapLayout {
+  pos: Record<number, { x: number; y: number }>;
+  side: Record<number, Side>;
+  parent: Record<number, number | null>;
+}
+
+/**
+ * 병렬 실행 마인드맵 배치.
+ * 루트(증거 이미지)를 중심으로 처음 계획된 단계를 좌우로 나눠 뻗게 하고,
+ * 후속 단계는 자신을 파생시킨 단계의 바깥쪽에 붙인다.
+ * 부모를 모르는 후속 단계(새로고침 복원 등)는 루트에서 파생된 것으로 오른쪽 바깥 열에 둔다.
+ */
+function mindMapLayout(plan: PlanStep[]): MindMapLayout {
+  const layout: MindMapLayout = { pos: {}, side: {}, parent: {} };
+  const base = plan.map((p, i) => (p.isFollowup ? -1 : i)).filter(i => i >= 0);
+  const half = Math.ceil(base.length / 2);
+  const rightX = ROOT_W + BRANCH_GAP;
+  const leftX = -(BRANCH_GAP + NODE_W);
+
+  base.forEach((idx, k) => {
+    const right = k < half;
+    const j = right ? k : k - half;
+    const m = right ? half : base.length - half;
+    layout.side[idx] = right ? 'right' : 'left';
+    layout.parent[idx] = null;
+    layout.pos[idx] = { x: right ? rightX : leftX, y: (j - (m - 1) / 2) * ROW_GAP };
+  });
+
+  const childCount: Record<string, number> = {};
+  let orphanRow = 0;
+  plan.forEach((p, i) => {
+    if (!p.isFollowup) return;
+    const parent = p.parentIndex;
+    if (parent !== undefined && parent !== null && layout.pos[parent]) {
+      const side = layout.side[parent];
+      const k = (childCount[parent] = (childCount[parent] ?? 0) + 1) - 1;
+      const dx = NODE_W + BRANCH_GAP;
+      layout.side[i] = side;
+      layout.parent[i] = parent;
+      layout.pos[i] = {
+        x: layout.pos[parent].x + (side === 'right' ? dx : -dx),
+        y: layout.pos[parent].y + k * (ROW_GAP / 2),
+      };
+    } else {
+      layout.side[i] = 'right';
+      layout.parent[i] = null;
+      layout.pos[i] = { x: rightX + NODE_W + BRANCH_GAP, y: orphanRow++ * ROW_GAP };
+    }
+  });
+  return layout;
+}
+
+/** 기본 노드 배치 — 순차 실행은 가로 체인, 병렬 실행은 마인드맵 */
+function defaultPosition(plan: PlanStep[], i: number, parallel: boolean): { x: number; y: number } {
+  if (!parallel) return { x: ORIGIN.x + i * COL_GAP, y: ORIGIN.y };
+  return mindMapLayout(plan).pos[i] ?? ORIGIN;
+}
+
+interface EdgeSpec {
+  from: number | null;
+  to: number;
+  side: Side;
+}
+
+/** 순차: i → i+1. 병렬: 루트/부모 단계 → 파생 단계 */
+function buildEdgeSpecs(plan: PlanStep[], parallel: boolean): EdgeSpec[] {
+  if (!parallel) return plan.slice(0, -1).map((_s, i) => ({ from: i, to: i + 1, side: 'right' as Side }));
+  const layout = mindMapLayout(plan);
+  return plan.map((_p, i) => ({ from: layout.parent[i] ?? null, to: i, side: layout.side[i] ?? 'right' }));
+}
+
 export default function WorkflowCanvas({
   editablePlan, workflowState, activeStep, selectedNode, onSelectNode, dfxmlFragments, stepRuns, caseTitle, caseId,
 }: Props) {
   const { theme } = useTheme();
   const CANVAS_COLORS = theme === 'dark' ? DARK_CANVAS_COLORS : LIGHT_CANVAS_COLORS;
+
+  // 백엔드 실행 방식(병렬/순차)에 맞춰 레이아웃 결정
+  const [parallel, setParallel] = useState(false);
+  useEffect(() => {
+    api.getExecutionOptions()
+      .then(opt => setParallel(opt.parallel))
+      .catch(e => console.error('getExecutionOptions failed:', e));
+  }, []);
 
   const miniMapNodeColor = useCallback(
     (node: Node): string => {
@@ -100,11 +194,13 @@ export default function WorkflowCanvas({
       if (runStatus === 'running') return 'running';
 
       if (workflowState === 'done') return 'done';
+      // 병렬 실행은 activeStep 순서로 완료 여부를 추정할 수 없으므로 실행 결과만 신뢰
+      if (parallel) return 'approved';
       if (workflowState === 'running' && i < activeStep) return 'done';
       if (workflowState === 'running' && i === activeStep) return 'running';
       return 'approved';
     },
-    [workflowState, activeStep, stepRuns]
+    [workflowState, activeStep, stepRuns, parallel]
   );
 
   const buildNodeData = useCallback(
@@ -182,7 +278,7 @@ export default function WorkflowCanvas({
         return editablePlan.map((item, i) => ({
           id: `node-${i}`,
           type: 'workflowNode' as const,
-          position: savedPosRef.current[`node-${i}`] ?? { x: 40 + i * 380, y: 80 },
+          position: savedPosRef.current[`node-${i}`] ?? defaultPosition(editablePlan, i, parallel),
           data: buildNodeData(item, i),
         }));
       }
@@ -192,7 +288,14 @@ export default function WorkflowCanvas({
         data: buildNodeData(editablePlan[i], i),
       }));
     });
-  }, [editablePlan, buildNodeData, setNodes]);
+  }, [editablePlan, buildNodeData, setNodes, parallel]);
+
+  // 실행 방식이 바뀌면(설정 로드 완료 등) 저장 위치가 없는 노드만 기본 배치로 재정렬
+  useEffect(() => {
+    setNodes(prev => prev.map((node, i) => (
+      savedPosRef.current[node.id] ? node : { ...node, position: defaultPosition(editablePlan, i, parallel) }
+    )));
+  }, [parallel, setNodes]);
 
   // 상태/선택 변경 시 data만 갱신 (위치 유지)
   useEffect(() => {
@@ -207,12 +310,17 @@ export default function WorkflowCanvas({
   // 엣지 갱신 — 기본 smoothstep, 진행 중이면 강조
   useEffect(() => {
     setEdges(
-      editablePlan.slice(0, -1).map((_step, i) => {
-        const isActive = workflowState === 'running' && i <= activeStep;
+      buildEdgeSpecs(editablePlan, parallel).map(({ from, to, side }) => {
+        const targetRun = stepRuns?.[to]?.status?.toLowerCase();
+        const isActive = workflowState === 'running' && (
+          parallel ? targetRun === 'success' || targetRun === 'running' : from !== null && from <= activeStep
+        );
         return {
-          id: `edge-${i}`,
-          source: `node-${i}`,
-          target: `node-${i + 1}`,
+          id: `edge-${from ?? ROOT_ID}-${to}`,
+          source: from === null ? ROOT_ID : `node-${from}`,
+          target: `node-${to}`,
+          sourceHandle: side === 'right' ? 'out-right' : 'out-left',
+          targetHandle: side === 'right' ? 'in-left' : 'in-right',
           type: 'smoothstep' as const,
           animated: isActive,
           style: { stroke: isActive ? CANVAS_COLORS.edgeActive : CANVAS_COLORS.edgeIdle, strokeWidth: 1.5 },
@@ -225,14 +333,45 @@ export default function WorkflowCanvas({
         };
       })
     );
-  }, [editablePlan, workflowState, activeStep, setEdges, CANVAS_COLORS]);
+  }, [editablePlan, workflowState, activeStep, setEdges, CANVAS_COLORS, parallel, stepRuns]);
 
-  const handleNodeClick: NodeMouseHandler<WorkflowNodeType> = useCallback(
+  const handleNodeClick: NodeMouseHandler<Node> = useCallback(
     (_, node) => {
-      onSelectNode(node.data.nodeIdx);
+      if (node.type === 'workflowNode') onSelectNode((node as WorkflowNodeType).data.nodeIdx);
     },
     [onSelectNode]
   );
+
+  // 루트 노드는 단계 노드 상태와 분리돼 있으므로 크기 측정값만 따로 보관 (측정 전에는 React Flow가 숨김)
+  const [rootMeasured, setRootMeasured] = useState<{ width: number; height: number } | undefined>();
+  const handleNodesChange = useCallback((changes: NodeChange<Node>[]) => {
+    for (const c of changes) {
+      if (c.type === 'dimensions' && c.id === ROOT_ID && c.dimensions) setRootMeasured(c.dimensions);
+    }
+    onNodesChange(changes.filter(c => !('id' in c) || c.id !== ROOT_ID) as NodeChange<WorkflowNodeType>[]);
+  }, [onNodesChange]);
+
+  // 병렬 실행이면 마인드맵 중심(증거 이미지) 노드를 함께 그림
+  const displayNodes = useMemo<Node[]>(() => {
+    if (!parallel || nodes.length === 0) return nodes;
+    const baseCount = editablePlan.filter(p => !p.isFollowup).length;
+    const root: RootNodeType = {
+      id: ROOT_ID,
+      type: 'rootNode',
+      position: savedPosRef.current[ROOT_ID] ?? { x: 0, y: 0 },
+      draggable: false,
+      measured: rootMeasured,
+      data: { title: caseTitle || '증거 이미지', subtitle: `${baseCount}개 단계 병렬 분석` },
+    };
+    return [root, ...nodes];
+  }, [parallel, nodes, editablePlan, caseTitle, rootMeasured]);
+
+  // 레이아웃이 바뀌면(병렬 설정 로드, 후속 단계 추가) 화면에 맞춰 다시 맞춤
+  const flowRef = useRef<ReactFlowInstance | null>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => flowRef.current?.fitView({ padding: 0.2, maxZoom: 0.95 }), 50);
+    return () => window.clearTimeout(id);
+  }, [parallel, editablePlan.length]);
 
   /* ── 항목 3: 빈 상태 — editablePlan이 없을 때 도트 그리드 위에 오버레이 ── */
   const isEmpty = editablePlan.length === 0;
@@ -243,10 +382,11 @@ export default function WorkflowCanvas({
   return (
     <div className="relative w-full h-full">
       <ReactFlow
-        nodes={nodes}
+        nodes={displayNodes}
         edges={edges}
+        onInit={inst => { flowRef.current = inst; }}
         nodeTypes={nodeTypes}
-        onNodesChange={onNodesChange}
+        onNodesChange={handleNodesChange}
         onNodeClick={handleNodeClick}
         onNodeDragStop={handleNodeDragStop}
         fitView

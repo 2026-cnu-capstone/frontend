@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import MswBoot from '@/components/MswBoot';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -25,7 +24,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className="font-sans antialiased">
-        <MswBoot>{children}</MswBoot>
+        {children}
       </body>
     </html>
   );

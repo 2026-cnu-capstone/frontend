@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { api, type CasePlanStepDTO } from '@/lib/api';
-import { recommendMcpForStrategyStep } from '@/lib/utils';
+import { api, type CasePlanStepDTO, type McpInstallProposalDTO } from '@/lib/api';
 import { statusToWorkflowState } from '@/lib/workflow-state';
 import type { WsEvent } from '@/hooks/useAnalysisWebSocket';
 import type { TaskResult, ReportData } from '@/hooks/useReportRun';
@@ -36,6 +35,8 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
   const [workflowState, setWorkflowState] = useState<WorkflowState>('idle');
   const [strategySteps, setStrategySteps] = useState<StrategyStep[]>([]);
   const [editablePlan, setEditablePlan] = useState<PlanStep[]>([]);
+  const [pendingMcpInstalls, setPendingMcpInstalls] = useState<McpInstallProposalDTO[]>([]);
+  const [mcpInstalling, setMcpInstalling] = useState(false);
   const [planRound, setPlanRound] = useState(1);
   const [rejectionHistory, setRejectionHistory] = useState<RejectionRecord[]>([]);
   const [rejectedPlanSnapshot, setRejectedPlanSnapshot] = useState<PlanStep[] | null>(null);
@@ -53,6 +54,8 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
     setWorkflowState('idle');
     setStrategySteps([]);
     setEditablePlan([]);
+    setPendingMcpInstalls([]);
+    setMcpInstalling(false);
     setPlanRound(1);
     setRejectionHistory([]);
     setRejectedPlanSnapshot(null);
@@ -71,7 +74,7 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
       steps.map((step, idx) => ({
         step: idx + 1,
         name: step.text,
-        mcp: prevPlan[idx]?.mcp || recommendMcpForStrategyStep(step.text),
+        mcp: prevPlan[idx]?.mcp || '',
       })),
     []
   );
@@ -99,6 +102,10 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
     setWorkflowState('mcp_plan_thinking');
     try {
       const result = await api.approveStrategy(caseId, { approved: true });
+      if ('mcp_install_pending' in result) {
+        setPendingMcpInstalls(result.pending_mcp_installs);
+        return;
+      }
       if (result.plan_ready && result.steps) {
         setEditablePlan(parsePlanSteps(result.steps));
         setWorkflowState('plan_requested');
@@ -106,6 +113,23 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
     } catch (e) {
       console.error('approveStrategy failed:', e);
       setWorkflowState('strategy_review');
+    }
+  }, [caseId]);
+
+  // 도구 탐지가 제안한 MCP 서버 설치 승인/건너뛰기 → 이후 계획 수립까지 이어짐
+  const resolveMcpInstall = useCallback(async (approved: boolean) => {
+    setMcpInstalling(true);
+    try {
+      const result = await api.approveMcpInstall(caseId, { approved });
+      setPendingMcpInstalls([]);
+      if (result.plan_ready && result.steps) {
+        setEditablePlan(parsePlanSteps(result.steps));
+        setWorkflowState('plan_requested');
+      }
+    } catch (e) {
+      console.error('approveMcpInstall failed:', e);
+    } finally {
+      setMcpInstalling(false);
     }
   }, [caseId]);
 
@@ -121,7 +145,7 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
     setWorkflowState('plan_thinking');
     try {
       const result = await api.approveStrategy(caseId, { approved: false, feedback });
-      if (result.strategy) {
+      if ('strategy' in result && result.strategy) {
         setStrategySteps(parseStrategyLines(result.strategy));
       }
       strategyEditReasonRef.current = '';
@@ -258,6 +282,17 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
     (event: WsEvent) => {
       switch (event.type) {
         case 'step_started':
+          // 실행 중 추가된 후속 단계는 계획에 없으므로 이벤트로 받아 캔버스에 덧붙임
+          setEditablePlan(prev => (event.step_index < prev.length ? prev : [
+            ...prev,
+            {
+              step: event.step_index + 1,
+              name: event.step_name,
+              mcp: event.agent_name,
+              isFollowup: true,
+              parentIndex: event.parent_index ?? null,
+            },
+          ]));
           setActiveStep(event.step_index);
           setNodeStepRuns(prev => ({
             ...prev,
@@ -332,6 +367,9 @@ export function useWorkflow({ caseId, markRunStart, markRunCompleted, handleRepo
     // transitions
     submitIntake,
     approveStrategy,
+    resolveMcpInstall,
+    pendingMcpInstalls,
+    mcpInstalling,
     requestStrategyEdit,
     startStrategyDirectEdit,
     cancelStrategyEdit,
